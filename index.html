@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>HoloImage – Demo tương tác cử chỉ</title>
+<!--
+  HoloImage – Không gian trình chiếu 3D tương tác chạm
+  Demo: điều khiển mô hình não bộ 3D bằng cử chỉ bàn tay (MediaPipe Hands + Three.js)
+
+  Cách chạy: mở file bằng Live Server trong VS Code (chuột phải → "Open with Live Server")
+  rồi cho phép trình duyệt truy cập camera.
+
+  Cử chỉ:
+    - Chụm ngón cái + ngón trỏ (1 tay) rồi di chuyển  → xoay mô hình
+    - Chụm cả 2 tay rồi kéo ra / thu vào              → phóng to / thu nhỏ
+    - Chỉ ngón trỏ vào một vùng não                    → hiện tên và chức năng vùng não
+    - Xòe cả bàn tay, giữ khoảng 1 giây                → đặt lại mô hình
+  Không có camera: dùng chuột kéo để xoay, con lăn để phóng to.
+-->
+<style>
+  :root { --holo: #3df2ff; --bg: #000; --panel: rgba(8, 20, 28, 0.72); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden;
+    font-family: "Segoe UI", system-ui, sans-serif; color: #dff9ff; }
+  #stage { position: fixed; inset: 0; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid rgba(61, 242, 255, 0.35);
+    border-radius: 10px; padding: 12px 14px; backdrop-filter: blur(4px);
+    box-shadow: 0 0 18px rgba(61, 242, 255, 0.12); }
+  #hud { top: 16px; left: 16px; min-width: 300px; }
+  #hud h1 { margin: 0 0 6px; font-size: 17px; letter-spacing: 0.5px; color: var(--holo); }
+  #hud .row { font-size: 13px; line-height: 1.7; display: flex; justify-content: space-between; gap: 16px; }
+  #hud .row span:last-child { font-family: Consolas, monospace; color: #fff; }
+  #status.err { color: #ff6b7a; }
+  #help { left: 16px; bottom: 16px; font-size: 12.5px; line-height: 1.75; max-width: 360px; }
+  #help b { color: var(--holo); font-weight: 600; }
+  #cam { right: 16px; bottom: 16px; padding: 8px; }
+  #preview { display: block; width: 320px; height: 240px; border-radius: 6px; background: #050b10; }
+  #cam .camrow { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 12px; gap: 8px; }
+  #cam select { background: #061218; color: #dff9ff; border: 1px solid rgba(61,242,255,.35);
+    border-radius: 4px; font-size: 12px; max-width: 200px; }
+  #log { top: 16px; right: 16px; width: 340px; max-height: 210px; overflow: hidden;
+    font-family: Consolas, monospace; font-size: 11.5px; line-height: 1.6; color: #a9e9f2; }
+  #log .t { color: #5f8f99; }
+  #cursor { position: fixed; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%;
+    border: 2px solid var(--holo); box-shadow: 0 0 12px var(--holo); pointer-events: none; display: none; }
+  #tag { position: fixed; pointer-events: none; display: none; background: rgba(0,0,0,.8);
+    border-left: 3px solid var(--holo); padding: 8px 12px; border-radius: 4px; max-width: 280px; }
+  #tag .name { font-weight: 600; font-size: 15px; }
+  #tag .desc { font-size: 12.5px; color: #bfe9ef; margin-top: 2px; }
+  #bar { height: 4px; background: rgba(255,255,255,.12); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+  #bar div { height: 100%; width: 0; background: var(--holo); transition: width .08s linear; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="hud" class="panel">
+  <h1>HoloImage · Interactive 3D Brain</h1>
+  <div class="row"><span>Trạng thái</span><span id="status">Đang khởi động...</span></div>
+  <div class="row"><span>Số tay phát hiện</span><span id="nHands">0</span></div>
+  <div class="row"><span>Cử chỉ</span><span id="gesture">—</span></div>
+  <div class="row"><span>Góc xoay (X, Y)</span><span id="rot">0°, 0°</span></div>
+  <div class="row"><span>Tỷ lệ</span><span id="scale">1.00×</span></div>
+  <div class="row"><span>FPS</span><span id="fps">0</span></div>
+  <div id="bar"><div></div></div>
+</div>
+
+<div id="log" class="panel"></div>
+
+<div id="help" class="panel">
+  <b>Chụm 1 tay</b> + di chuyển: xoay mô hình<br />
+  <b>Chụm 2 tay</b> + kéo ra / thu vào: phóng to / thu nhỏ<br />
+  <b>Chỉ ngón trỏ</b>: xem tên và chức năng vùng não<br />
+  <b>Xòe bàn tay</b> (giữ 1 giây): đặt lại mô hình<br />
+  <span style="opacity:.65">Không có camera: kéo chuột để xoay, cuộn để phóng to</span>
+</div>
+
+<div id="cam" class="panel">
+  <canvas id="preview" width="320" height="240"></canvas>
+  <div class="camrow"><span>Camera nhận diện</span><select id="camSelect"></select></div>
+</div>
+
+<video id="video" playsinline muted style="display:none"></video>
+<div id="cursor"></div>
+<div id="tag"><div class="name"></div><div class="desc"></div></div>
+
+<script type="module">
+import * as THREE from "three";
+import { FilesetResolver, HandLandmarker }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+// ===================== CẤU HÌNH =====================
+const WASM_PATH  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL_PATH = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+const CONFIG = {
+  PINCH_ON: 0.32,       // tỷ lệ khoảng cách ngón cái–trỏ / kích thước bàn tay để bắt đầu "chụm"
+  PINCH_OFF: 0.45,      // ngưỡng nhả (hysteresis, tránh nhấp nháy)
+  ROT_SPEED_X: 3.2,
+  ROT_SPEED_Y: 4.5,
+  RESET_HOLD_MS: 1200,  // thời gian giữ xòe tay để đặt lại
+  SMOOTH: 0.15,         // hệ số làm mượt chuyển động
+  SCALE_MIN: 0.5,
+  SCALE_MAX: 2.6,
+};
+
+const REGIONS = [
+  { name: "Thùy trán (Frontal lobe)",          color: 0xff4d5e, desc: "Lập kế hoạch, ra quyết định, kiểm soát hành vi và vận động có ý thức" },
+  { name: "Thùy đỉnh (Parietal lobe)",         color: 0x3d8bff, desc: "Xử lý cảm giác cơ thể, định hướng không gian" },
+  { name: "Thùy thái dương (Temporal lobe)",   color: 0xffd23d, desc: "Thính giác, hiểu ngôn ngữ, hình thành trí nhớ" },
+  { name: "Thùy chẩm (Occipital lobe)",        color: 0x3ddc84, desc: "Tiếp nhận và xử lý thông tin thị giác" },
+  { name: "Tiểu não (Cerebellum)",             color: 0xc77dff, desc: "Giữ thăng bằng, phối hợp và điều hòa vận động" },
+  { name: "Thân não (Brainstem)",              color: 0xff9f43, desc: "Điều khiển hô hấp, nhịp tim và các phản xạ sống còn" },
+];
+
+const GESTURE_NAME = {
+  idle:   "Chưa thấy tay – tự xoay",
+  free:   "Tay mở tự do",
+  rotate: "Chụm 1 tay – xoay",
+  zoom:   "Chụm 2 tay – phóng to/thu nhỏ",
+  point:  "Chỉ ngón trỏ – xem vùng não",
+  reset:  "Xòe tay – đặt lại",
+  mouse:  "Điều khiển bằng chuột",
+};
+
+// ===================== GIAO DIỆN =====================
+const $ = (id) => document.getElementById(id);
+const ui = { status: $("status"), nHands: $("nHands"), gesture: $("gesture"), rot: $("rot"),
+             scale: $("scale"), fps: $("fps"), bar: document.querySelector("#bar div"),
+             log: $("log"), cursor: $("cursor"), tag: $("tag"), camSelect: $("camSelect") };
+
+function setStatus(text, isError = false) {
+  ui.status.textContent = text;
+  ui.status.classList.toggle("err", isError);
+}
+function log(msg) {
+  const t = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+  const line = document.createElement("div");
+  line.innerHTML = `<span class="t">[${t}]</span> ${msg}`;
+  ui.log.prepend(line);
+  while (ui.log.children.length > 12) ui.log.lastChild.remove();
+  console.log(`[${t}] ${msg}`);
+}
+
+// ===================== CẢNH 3D =====================
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+$("stage").appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.15, 4.2);
+
+scene.add(new THREE.AmbientLight(0x8090a0, 0.9));
+const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(2, 3, 4); scene.add(key);
+const rim = new THREE.DirectionalLight(0x3df2ff, 2.0); rim.position.set(-3, 1, -4); scene.add(rim);
+const fill = new THREE.PointLight(0xff88cc, 6, 10); fill.position.set(-2, -1, 3); scene.add(fill);
+
+const brain = new THREE.Group();          // nhóm nhận thao tác xoay/phóng to
+const brainBase = new THREE.Group();      // xoay sẵn để nhìn mặt bên (thùy trán bên trái)
+brainBase.rotation.y = -Math.PI / 2;
+brain.add(brainBase);
+scene.add(brain);
+
+// Hàm tạo nếp cuộn (rãnh) trên bề mặt vỏ não
+function sulci(x, y, z) {
+  const a = Math.sin(9 * x + 2.6 * Math.sin(5 * y)) * Math.sin(9 * y + 2.6 * Math.sin(5 * z)) * Math.sin(9 * z + 2.6 * Math.sin(5 * x));
+  const b = Math.sin(15 * x + 1.7 * Math.sin(9 * z)) * Math.sin(15 * y + 1.7 * Math.sin(9 * x)) * Math.sin(15 * z + 1.7 * Math.sin(9 * y));
+  const f = 0.7 * a + 0.3 * b;
+  return 0.015 * f - 0.06 * Math.exp(-f * f * 60);
+}
+
+// Phân vùng thùy não theo tọa độ trên bán cầu đơn vị (z: trước–sau, y: trên–dưới)
+function classifyLobe(x, y, z) {
+  if (z > 0.3) return 0;      // thùy trán
+  if (z < -0.55) return 3;    // thùy chẩm
+  if (y < -0.15) return 2;    // thùy thái dương
+  return 1;                   // thùy đỉnh
+}
+
+const RX = 0.48, RY = 0.62, RZ = 0.88;
+const pickables = [];
+
+function makeHemisphere(side) {
+  const geo = new THREE.SphereGeometry(1, 160, 120);
+  const pos = geo.attributes.position;
+  const n = pos.count;
+  const colors = new Float32Array(n * 3);
+  const lobe = new Uint8Array(n);
+  const v = new THREE.Vector3(), c = new THREE.Color();
+
+  for (let i = 0; i < n; i++) {
+    v.fromBufferAttribute(pos, i);
+    lobe[i] = classifyLobe(v.x, v.y, v.z);
+    let x = v.x, y = v.y;
+    const medial = side * x < 0;
+    if (medial) x *= 0.3;                          // làm phẳng mặt trong của bán cầu
+    if (y < -0.2) y = -0.2 + (y + 0.2) * 0.7;      // làm phẳng mặt dưới
+    const r = 1 + sulci(v.x, v.y, v.z) * (medial ? 0.3 : 1);
+    pos.setXYZ(i, x * RX * r, y * RY * r, v.z * RZ * r);
+    c.setHex(REGIONS[lobe[i]].color);
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.45, metalness: 0.05, emissive: 0x0a0a0a }));
+  mesh.position.x = side * (RX * 0.3 + 0.012);
+  mesh.userData = { type: "hemi", lobe, base: colors.slice() };
+  pickables.push(mesh);
+  return mesh;
+}
+
+function makeCerebellum() {
+  const geo = new THREE.SphereGeometry(1, 96, 64);
+  const pos = geo.attributes.position, v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const r = 1 + 0.035 * Math.sin(45 * v.y);       // các lá tiểu não nằm ngang
+    pos.setXYZ(i, v.x * 0.42 * r, v.y * 0.24 * r, v.z * 0.3 * r);
+  }
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: REGIONS[4].color, roughness: 0.5 }));
+  mesh.position.set(0, -0.42, -0.58);
+  mesh.userData = { type: "part", region: 4, baseColor: new THREE.Color(REGIONS[4].color) };
+  pickables.push(mesh);
+  return mesh;
+}
+
+function makeBrainstem() {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.6, 32),
+    new THREE.MeshStandardMaterial({ color: REGIONS[5].color, roughness: 0.55 }));
+  mesh.position.set(0, -0.62, -0.25);
+  mesh.rotation.x = -0.35;
+  mesh.userData = { type: "part", region: 5, baseColor: new THREE.Color(REGIONS[5].color) };
+  pickables.push(mesh);
+  return mesh;
+}
+
+brainBase.add(makeHemisphere(1), makeHemisphere(-1), makeCerebellum(), makeBrainstem());
+
+// Hiệu ứng hologram: vòng sáng đế và hạt bụi sáng
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.95, 0.98, 128),
+  new THREE.MeshBasicMaterial({ color: 0x3df2ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide }));
+ring.rotation.x = -Math.PI / 2; ring.position.y = -0.98; scene.add(ring);
+
+const pGeo = new THREE.BufferGeometry();
+const pArr = new Float32Array(500 * 3);
+for (let i = 0; i < 500; i++) {
+  const r = 1.6 + Math.random() * 1.4, t = Math.random() * Math.PI * 2, p = Math.acos(2 * Math.random() - 1);
+  pArr.set([r * Math.sin(p) * Math.cos(t), r * Math.cos(p) * 0.6, r * Math.sin(p) * Math.sin(t)], i * 3);
+}
+pGeo.setAttribute("position", new THREE.BufferAttribute(pArr, 3));
+const particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
+  color: 0x3df2ff, size: 0.015, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending }));
+scene.add(particles);
+
+// Làm nổi bật vùng não đang được chỉ vào
+let hoverRegion = -1;
+function setHover(region) {
+  if (region === hoverRegion) return;
+  hoverRegion = region;
+  for (const m of pickables) {
+    if (m.userData.type === "hemi") {
+      const { lobe, base } = m.userData;
+      const col = m.geometry.attributes.color.array;
+      for (let i = 0; i < lobe.length; i++) {
+        const k = region < 0 ? 1 : (lobe[i] === region ? 1.3 : 0.1);
+        col[i * 3]     = Math.min(1, base[i * 3] * k);
+        col[i * 3 + 1] = Math.min(1, base[i * 3 + 1] * k);
+        col[i * 3 + 2] = Math.min(1, base[i * 3 + 2] * k);
+      }
+      m.geometry.attributes.color.needsUpdate = true;
+    } else {
+      const k = region < 0 ? 1 : (m.userData.region === region ? 1.3 : 0.1);
+      m.material.color.copy(m.userData.baseColor).multiplyScalar(k);
+    }
+  }
+}
+
+const raycaster = new THREE.Raycaster();
+function pickRegion(nx, ny) {                       // nx, ny: tọa độ 0..1 trên màn hình
+  raycaster.setFromCamera(new THREE.Vector2(nx * 2 - 1, -(ny * 2 - 1)), camera);
+  const hit = raycaster.intersectObjects(pickables, false)[0];
+  if (!hit) return -1;
+  const ud = hit.object.userData;
+  return ud.type === "hemi" ? ud.lobe[hit.face.a] : ud.region;
+}
+
+function showPointer(nx, ny, region) {
+  const x = nx * innerWidth, y = ny * innerHeight;
+  ui.cursor.style.display = "block";
+  ui.cursor.style.left = x + "px"; ui.cursor.style.top = y + "px";
+  if (region >= 0) {
+    ui.tag.style.display = "block";
+    ui.tag.style.left = x + 22 + "px"; ui.tag.style.top = y - 10 + "px";
+    ui.tag.style.borderLeftColor = "#" + REGIONS[region].color.toString(16).padStart(6, "0");
+    ui.tag.querySelector(".name").textContent = REGIONS[region].name;
+    ui.tag.querySelector(".desc").textContent = REGIONS[region].desc;
+  } else ui.tag.style.display = "none";
+}
+function hidePointer() { ui.cursor.style.display = "none"; ui.tag.style.display = "none"; }
+
+// ===================== CAMERA + MEDIAPIPE =====================
+const video = $("video");
+const preview = $("preview"), pctx = preview.getContext("2d");
+let landmarker = null, stream = null, ready = false, lastVideoTime = -1;
+let hands = [];
+const pinchState = {};
+
+async function startCamera(deviceId) {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  const video_c = deviceId ? { deviceId: { exact: deviceId }, width: 640, height: 480 }
+                           : { width: 640, height: 480, facingMode: "user" };
+  stream = await navigator.mediaDevices.getUserMedia({ video: video_c, audio: false });
+  video.srcObject = stream;
+  await video.play();
+  const track = stream.getVideoTracks()[0];
+  log(`Camera: ${track.label || "mặc định"} (${video.videoWidth}×${video.videoHeight})`);
+  return track.getSettings().deviceId;
+}
+
+async function listCameras(currentId) {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  ui.camSelect.innerHTML = devs.map((d, i) =>
+    `<option value="${d.deviceId}">${d.label || "Camera " + (i + 1)}</option>`).join("");
+  if (currentId) ui.camSelect.value = currentId;
+}
+ui.camSelect.addEventListener("change", async () => {
+  try { await startCamera(ui.camSelect.value); } catch (e) { log("Không đổi được camera: " + e.message); }
+});
+
+async function createLandmarker(vision, delegate) {
+  return HandLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: MODEL_PATH, delegate },
+    runningMode: "VIDEO",
+    numHands: 2,
+    minHandDetectionConfidence: 0.6,
+    minHandPresenceConfidence: 0.6,
+    minTrackingConfidence: 0.5,
+  });
+}
+
+async function init() {
+  setStatus("Đang tải MediaPipe Hands...");
+  log("Khởi tạo Three.js renderer, dựng mô hình não bộ 3D");
+  const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
+  try {
+    landmarker = await createLandmarker(vision, "GPU");
+    log("HandLandmarker sẵn sàng (GPU) – 21 điểm mốc / bàn tay");
+  } catch {
+    landmarker = await createLandmarker(vision, "CPU");
+    log("HandLandmarker sẵn sàng (CPU) – 21 điểm mốc / bàn tay");
+  }
+  setStatus("Đang mở camera...");
+  const id = await startCamera();
+  await listCameras(id);
+  ready = true;
+  setStatus("Đang nhận diện");
+  log("Bắt đầu nhận diện cử chỉ theo thời gian thực");
+}
+
+// Phân tích 21 điểm mốc thành các cử chỉ
+function analyseHands(res) {
+  const out = [];
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  (res.landmarks || []).forEach((lm, i) => {
+    const key = res.handedness?.[i]?.[0]?.categoryName || "H" + i;
+    const size = d(lm[0], lm[9]) || 1e-3;
+    const pr = d(lm[4], lm[8]) / size;
+    const pinch = pinchState[key] ? pr < CONFIG.PINCH_OFF : pr < CONFIG.PINCH_ON;
+    pinchState[key] = pinch;
+    const ext = (tip, pip) => d(lm[tip], lm[0]) > d(lm[pip], lm[0]) * 1.12;
+    const idx = ext(8, 6), mid = ext(12, 10), ring = ext(16, 14), pinky = ext(20, 18);
+    out.push({
+      key, pinch, lm,
+      open: idx && mid && ring && pinky && !pinch && pr > 0.6,
+      point: idx && !mid && !ring && !pinky && !pinch,
+      px: 1 - (lm[4].x + lm[8].x) / 2, py: (lm[4].y + lm[8].y) / 2,   // điểm chụm (đã lật gương)
+      tipX: 1 - lm[8].x, tipY: lm[8].y,                               // đầu ngón trỏ
+    });
+  });
+  return out;
+}
+
+const CONNECTIONS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+function drawPreview() {
+  const W = preview.width, H = preview.height;
+  pctx.save(); pctx.translate(W, 0); pctx.scale(-1, 1);
+  pctx.drawImage(video, 0, 0, W, H);
+  pctx.restore();
+  for (const h of hands) {
+    const P = (p) => [(1 - p.x) * W, p.y * H];
+    pctx.strokeStyle = h.pinch ? "#ff4d5e" : "#3dffb0"; pctx.lineWidth = 2;
+    for (const [a, b] of CONNECTIONS) {
+      const [x1, y1] = P(h.lm[a]), [x2, y2] = P(h.lm[b]);
+      pctx.beginPath(); pctx.moveTo(x1, y1); pctx.lineTo(x2, y2); pctx.stroke();
+    }
+    h.lm.forEach((p, i) => {
+      const [x, y] = P(p);
+      pctx.fillStyle = i === 4 || i === 8 ? "#ffffff" : "#3df2ff";
+      pctx.beginPath(); pctx.arc(x, y, i === 4 || i === 8 ? 4 : 2.5, 0, Math.PI * 2); pctx.fill();
+    });
+  }
+  pctx.fillStyle = "rgba(0,0,0,.55)"; pctx.fillRect(0, 0, 150, 20);
+  pctx.fillStyle = "#3df2ff"; pctx.font = "12px Consolas, monospace";
+  pctx.fillText(`hands: ${hands.length}  |  21 landmarks`, 6, 14);
+}
+
+// ===================== ĐIỀU KHIỂN BẰNG CHUỘT (dự phòng) =====================
+let mouseDown = false, mouseLast = null, mouseActive = false;
+renderer.domElement.addEventListener("pointerdown", (e) => { mouseDown = true; mouseLast = [e.clientX, e.clientY]; });
+addEventListener("pointerup", () => { mouseDown = false; });
+addEventListener("pointermove", (e) => {
+  mouseActive = true;
+  if (mouseDown && hands.length === 0) {
+    target.ry += (e.clientX - mouseLast[0]) * 0.008;
+    target.rx += (e.clientY - mouseLast[1]) * 0.006;
+    mouseLast = [e.clientX, e.clientY];
+  }
+  mouse.x = e.clientX / innerWidth; mouse.y = e.clientY / innerHeight;
+});
+addEventListener("wheel", (e) => {
+  target.s = THREE.MathUtils.clamp(target.s * (e.deltaY < 0 ? 1.08 : 0.92), CONFIG.SCALE_MIN, CONFIG.SCALE_MAX);
+});
+const mouse = { x: 0.5, y: 0.5 };
+
+// ===================== VÒNG LẶP CHÍNH =====================
+const target = { rx: 0.15, ry: 0, s: 1 };
+const vel = { x: 0, y: 0 };
+let prevPinch = null, prevZoomDist = null, openStart = null;
+let pendingG = "", pendingT = 0, stableG = "";
+let frames = 0, fpsT = performance.now();
+
+function updateGestures(now) {
+  const pinching = hands.filter((h) => h.pinch);
+  let g = hands.length ? "free" : "idle";
+  let pointer = null;
+
+  if (pinching.length >= 2) {
+    g = "zoom"; prevPinch = null;
+    const [a, b] = pinching;
+    const dist = Math.hypot(a.px - b.px, a.py - b.py);
+    if (prevZoomDist) target.s = THREE.MathUtils.clamp(target.s * dist / prevZoomDist, CONFIG.SCALE_MIN, CONFIG.SCALE_MAX);
+    prevZoomDist = dist;
+  } else if (pinching.length === 1) {
+    g = "rotate"; prevZoomDist = null;
+    const p = pinching[0];
+    if (prevPinch) {
+      vel.y = (p.px - prevPinch.x) * CONFIG.ROT_SPEED_Y;
+      vel.x = (p.py - prevPinch.y) * CONFIG.ROT_SPEED_X;
+      target.ry += vel.y; target.rx += vel.x;
+    }
+    prevPinch = { x: p.px, y: p.py };
+  } else {
+    prevPinch = null; prevZoomDist = null;
+    target.ry += vel.y; target.rx += vel.x;           // quán tính sau khi nhả tay
+    vel.x *= 0.92; vel.y *= 0.92;
+
+    const opener = hands.find((h) => h.open);
+    pointer = hands.find((h) => h.point);
+    if (opener && !pointer) {
+      g = "reset";
+      openStart ??= now;
+      const prog = Math.min(1, (now - openStart) / CONFIG.RESET_HOLD_MS);
+      ui.bar.style.width = prog * 100 + "%";
+      if (prog >= 1) {
+        target.rx = 0.15; target.ry = 0; target.s = 1; vel.x = vel.y = 0;
+        brain.rotation.y = brain.rotation.y % (Math.PI * 2);
+        openStart = null; log("Đặt lại mô hình về vị trí ban đầu");
+      }
+    } else { openStart = null; ui.bar.style.width = "0%"; }
+    if (pointer) g = "point";
+    if (!hands.length) {
+      if (mouseDown) g = "mouse"; else target.ry += 0.003;   // tự xoay khi không có tay
+    }
+  }
+  target.rx = THREE.MathUtils.clamp(target.rx, -1.2, 1.2);
+
+  // Chỉ vào vùng não (bằng ngón trỏ, hoặc chuột khi không có tay)
+  if (pointer) {
+    const r = pickRegion(pointer.tipX, pointer.tipY);
+    setHover(r); showPointer(pointer.tipX, pointer.tipY, r);
+  } else if (!hands.length && mouseActive && !mouseDown) {
+    const r = pickRegion(mouse.x, mouse.y);
+    setHover(r);
+    if (r >= 0) showPointer(mouse.x, mouse.y, r); else hidePointer();
+  } else { setHover(-1); hidePointer(); }
+
+  // Chỉ ghi nhật ký khi cử chỉ ổn định > 250 ms (tránh nhấp nháy)
+  if (g !== pendingG) { pendingG = g; pendingT = now; }
+  else if (g !== stableG && now - pendingT > 250) {
+    stableG = g; ui.gesture.textContent = GESTURE_NAME[g];
+    if (g !== "free") log("Cử chỉ: " + GESTURE_NAME[g]);
+  }
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+
+  if (ready && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const res = landmarker.detectForVideo(video, now);
+    const before = hands.length;
+    hands = analyseHands(res);
+    if (hands.length !== before) log(`Phát hiện ${hands.length} bàn tay`);
+    drawPreview();
+  }
+
+  updateGestures(now);
+
+  brain.rotation.x += (target.rx - brain.rotation.x) * CONFIG.SMOOTH;
+  brain.rotation.y += (target.ry - brain.rotation.y) * CONFIG.SMOOTH;
+  const s = brain.scale.x + (target.s - brain.scale.x) * CONFIG.SMOOTH;
+  brain.scale.setScalar(s);
+  brain.position.y = Math.sin(now / 900) * 0.03;          // hiệu ứng lơ lửng
+  particles.rotation.y = now / 20000;
+  ring.material.opacity = 0.35 + Math.sin(now / 500) * 0.1;
+
+  renderer.render(scene, camera);
+
+  frames++;
+  if (now - fpsT > 500) {
+    ui.fps.textContent = Math.round(frames * 1000 / (now - fpsT));
+    frames = 0; fpsT = now;
+    ui.nHands.textContent = hands.length;
+    const deg = (r) => Math.round(THREE.MathUtils.radToDeg(r) % 360);
+    ui.rot.textContent = `${deg(brain.rotation.x)}°, ${deg(brain.rotation.y)}°`;
+    ui.scale.textContent = s.toFixed(2) + "×";
+  }
+}
+
+addEventListener("resize", () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+requestAnimationFrame(animate);
+init().catch((e) => {
+  console.error(e);
+  setStatus("Không mở được camera – dùng chuột", true);
+  log("Lỗi: " + e.message);
+  log("Chuyển sang chế độ điều khiển bằng chuột");
+});
+</script>
+</body>
+</html>
